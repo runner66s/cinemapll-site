@@ -27,7 +27,9 @@ const getOffsetDateStr = (days) => {
 
 const formatDateBR = (dateStr) => {
   if (!dateStr) return '';
-  const [y, m, d] = dateStr.split('-');
+  const parts = String(dateStr).split('-');
+  if (parts.length !== 3) return String(dateStr);
+  const [y, m, d] = parts;
   return `${d}/${m}/${y}`;
 };
 
@@ -36,6 +38,97 @@ const formatTimer = (totalSeconds) => {
   const mins = Math.floor(safe / 60);
   const secs = safe % 60;
   return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+};
+
+// ============================================================================
+// LEITURA SEGURA DE VARIÁVEIS DE AMBIENTE (VITE / VERCEL / GLOBAL)
+// ============================================================================
+const readSupabaseEnv = () => {
+  try {
+    let viteEnv = {};
+    try {
+      viteEnv = Function('return typeof import.meta !== "undefined" && import.meta.env ? import.meta.env : {}')();
+    } catch {
+      viteEnv = {};
+    }
+    const globalEnv = typeof window !== 'undefined' && window.__ENV__ ? window.__ENV__ : {};
+    const supaConfig = typeof window !== 'undefined' && window.__SUPABASE_CONFIG__ ? window.__SUPABASE_CONFIG__ : {};
+
+    const url =
+      viteEnv.VITE_SUPABASE_URL ||
+      viteEnv.NEXT_PUBLIC_SUPABASE_URL ||
+      viteEnv.SUPABASE_URL ||
+      globalEnv.VITE_SUPABASE_URL ||
+      globalEnv.NEXT_PUBLIC_SUPABASE_URL ||
+      globalEnv.SUPABASE_URL ||
+      supaConfig.url ||
+      '';
+
+    const anonKey =
+      viteEnv.VITE_SUPABASE_ANON_KEY ||
+      viteEnv.VITE_SUPABASE_PUBLISHABLE_KEY ||
+      viteEnv.NEXT_PUBLIC_SUPABASE_ANON_KEY ||
+      viteEnv.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_DEFAULT_KEY ||
+      viteEnv.SUPABASE_ANON_KEY ||
+      globalEnv.VITE_SUPABASE_ANON_KEY ||
+      globalEnv.VITE_SUPABASE_PUBLISHABLE_KEY ||
+      globalEnv.NEXT_PUBLIC_SUPABASE_ANON_KEY ||
+      globalEnv.SUPABASE_ANON_KEY ||
+      supaConfig.anonKey ||
+      '';
+
+    return {
+      url: String(url || '').trim(),
+      anonKey: String(anonKey || '').trim(),
+    };
+  } catch {
+    return { url: '', anonKey: '' };
+  }
+};
+
+// ============================================================================
+// CLIENTE REST LEVE PARA SINCRONIZAR COM AS TABELAS DO SUPABASE
+// ============================================================================
+const createSupabaseRestClient = (url, anonKey) => {
+  const cleanUrl = String(url || '').replace(/\/+$/, '');
+  const cleanKey = String(anonKey || '').trim();
+  const enabled = Boolean(cleanUrl && cleanKey);
+
+  const headers = {
+    apikey: cleanKey,
+    Authorization: `Bearer ${cleanKey}`,
+    'Content-Type': 'application/json',
+    Prefer: 'return=representation',
+  };
+
+  const selectTable = async (table, orderBy = '') => {
+    if (!enabled) return { data: null, error: null };
+    try {
+      const qs = orderBy ? `?order=${encodeURIComponent(orderBy)}` : '';
+      const res = await fetch(`${cleanUrl}/rest/v1/${table}${qs}`, { headers });
+      if (!res.ok) return { data: null, error: `HTTP ${res.status}` };
+      const data = await res.json();
+      return { data, error: null };
+    } catch (err) {
+      return { data: null, error: err?.message || 'Erro de rede' };
+    }
+  };
+
+  const upsertRows = async (table, rows, onConflict = 'id') => {
+    if (!enabled || !Array.isArray(rows) || rows.length === 0) return { ok: true };
+    try {
+      const res = await fetch(`${cleanUrl}/rest/v1/${table}?on_conflict=${encodeURIComponent(onConflict)}`, {
+        method: 'POST',
+        headers: { ...headers, Prefer: 'resolution=merge-duplicates,return=representation' },
+        body: JSON.stringify(rows),
+      });
+      return { ok: res.ok };
+    } catch {
+      return { ok: false };
+    }
+  };
+
+  return { enabled, selectTable, upsertRows };
 };
 
 // ============================================================================
@@ -59,8 +152,9 @@ const QRCodeSVG = ({ value = 'PLL-0000-0000', size = 156 }) => {
     drawFinder(cells - 7, 0);
 
     let hash = 2166136261;
-    for (let i = 0; i < value.length; i++) {
-      hash ^= value.charCodeAt(i);
+    const safeVal = String(value || 'PLL-0000-0000');
+    for (let i = 0; i < safeVal.length; i++) {
+      hash ^= safeVal.charCodeAt(i);
       hash = Math.imul(hash, 16777619);
     }
 
@@ -173,7 +267,7 @@ const createAuditoriumLayout = (rowCount = 16, defaultSeatsPerRow = 14, customRo
 };
 
 // ============================================================================
-// DADOS INICIAIS (SUBSTITUÍDOS PELA API/SUPABASE EM PRODUÇÃO)
+// DADOS INICIAIS (SUBSTITUÍDOS PELO SUPABASE QUANDO CONECTADO)
 // ============================================================================
 const INITIAL_MOVIES = [
   {
@@ -235,78 +329,8 @@ const INITIAL_SETTINGS = {
 
 const STORAGE_KEY = 'cinemas_pll_public_v1';
 
-const CINEMAS_DATA = [
-  {
-    id: 'cin_park_boulevard',
-    name: 'Cineflix Park Boulevard Curitiba (CWB)',
-    address: 'Rua Francisco Derosso, | Xaxim',
-    groups: [
-      { tags: ['DUBLADO'], times: ['12:00', '12:30', '15:20', '15:30', '18:30', '18:40', '21:30', '22:00'] },
-      { tags: ['3D', 'DUBLADO'], times: ['15:40'] },
-    ],
-  },
-  {
-    id: 'cin_shopping_curitiba',
-    name: 'Cineflix Shopping Curitiba (CWC)',
-    address: 'Rua Brigadeiro Franco, 2300 | Centro',
-    groups: [
-      { tags: ['DUBLADO'], times: ['12:00', '15:20', '18:30', '18:40', '21:30'] },
-      { tags: ['LEGENDADO'], times: ['15:40', '22:00'] },
-      { tags: ['3D', 'DUBLADO'], times: ['15:30'] },
-    ],
-  },
-  {
-    id: 'cin_cinemark_barigui',
-    name: 'Cinemark Barigui',
-    address: 'R. Prof. Pedro Viriato Parigot de Souza, 600 | Mossunguê',
-    groups: [
-      { tags: ['DUBLADO'], times: ['12:00', '14:00', '15:30', '17:40', '19:00', '21:10'] },
-      { tags: ['LEGENDADO'], times: ['22:30'] },
-      { tags: ['3D', 'DUBLADO'], times: ['15:00', '18:30', '22:00'] },
-      { tags: ['VIP', '3D', 'LEGENDADO'], times: ['12:50', '16:30', '19:30', '20:00', '23:30'] },
-    ],
-  },
-  {
-    id: 'cin_cinemark_mueller',
-    name: 'Cinemark Mueller',
-    address: 'Av. Candido de Abreu, 127 | Centro',
-    groups: [
-      { tags: ['LEGENDADO'], times: ['12:50', '14:00', '16:30', '17:40', '20:00', '21:10', '23:30'] },
-      { tags: ['3D', 'LEGENDADO'], times: ['12:00', '15:30', '19:00', '22:30'] },
-      { tags: ['3D', 'DUBLADO'], times: ['15:00', '18:30', '22:00'] },
-    ],
-  },
-  {
-    id: 'cin_cinepolis_batel',
-    name: 'Cinépolis Batel',
-    address: 'AV DO BATEL, 1868 | Batel',
-    groups: [
-      { tags: ['VIP', 'DUBLADO'], times: ['12:40', '15:20', '17:20', '19:00'] },
-      { tags: ['VIP', 'LEGENDADO'], times: ['13:00', '16:40', '20:00', '22:20'] },
-    ],
-  },
-  {
-    id: 'cin_uci_estacao',
-    name: 'UCI Estação',
-    address: 'R. Sete de Setembro, 2775 | Centro',
-    groups: [
-      { tags: ['DUBLADO'], times: ['12:15', '15:00', '18:25', '21:50'] },
-      { tags: ['LEGENDADO'], times: ['13:00', '16:25', '19:50', '21:30'] },
-    ],
-  },
-  {
-    id: 'cin_uci_palladium',
-    name: 'UCI Palladium',
-    address: 'Av. Presidente Kennedy, 4121 | Portão',
-    groups: [
-      { tags: ['DUBLADO'], times: ['11:00', '14:30', '17:55', '21:20'] },
-      { tags: ['LEGENDADO'], times: ['12:25', '15:30', '18:45', '21:50'] },
-    ],
-  },
-];
-
 // ============================================================================
-// APP PÚBLICO (SEM QUALQUER CÓDIGO OU ROTA DE ADMIN)
+// APP PÚBLICO (SINCRONIZADO COM O SUPABASE)
 // ============================================================================
 export default function App() {
   const loadState = (key, fallback) => {
@@ -320,21 +344,20 @@ export default function App() {
     }
   };
 
-  const [settings] = useState(() => loadState('settings', INITIAL_SETTINGS));
-  const [movies] = useState(() => loadState('movies', INITIAL_MOVIES));
-  const [sessions] = useState(() => loadState('sessions', INITIAL_SESSIONS));
-  const [products] = useState(() => loadState('products', INITIAL_PRODUCTS));
-  const [combos] = useState(() => loadState('combos', INITIAL_COMBOS));
+  const [settings, setSettings] = useState(() => loadState('settings', INITIAL_SETTINGS));
+  const [movies, setMovies] = useState(() => loadState('movies', INITIAL_MOVIES));
+  const [sessions, setSessions] = useState(() => loadState('sessions', INITIAL_SESSIONS));
+  const [products, setProducts] = useState(() => loadState('products', INITIAL_PRODUCTS));
+  const [combos, setCombos] = useState(() => loadState('combos', INITIAL_COMBOS));
   const [coupons, setCoupons] = useState(() => loadState('coupons', INITIAL_COUPONS));
-  const [clubPlan] = useState(() => loadState('clubPlan', INITIAL_CLUB_PLAN));
+  const [clubPlan, setClubPlan] = useState(() => loadState('clubPlan', INITIAL_CLUB_PLAN));
   const [clubSubscriptions, setClubSubscriptions] = useState(() => loadState('clubSubscriptions', []));
-  const [auditoriumLayout] = useState(() => loadState('auditoriumLayout', createAuditoriumLayout(16, 14, {})));
+  const [auditoriumLayout, setAuditoriumLayout] = useState(() => loadState('auditoriumLayout', createAuditoriumLayout(16, 14, {})));
   const [seatStates, setSeatStates] = useState(() => loadState('seatStates', INITIAL_SEAT_STATES));
   const [orders, setOrders] = useState(() => loadState('orders', []));
   const [toast, setToast] = useState(null);
 
   const [navSection, setNavSection] = useState('cartaz');
-  const [selectedCinemaId, setSelectedCinemaId] = useState('all');
   const [bookingStep, setBookingStep] = useState(0);
   const [selectedMovie, setSelectedMovie] = useState(null);
   const [selectedDate, setSelectedDate] = useState('');
@@ -368,10 +391,85 @@ export default function App() {
   const movieCardRefs = useRef({});
   const primary = settings.primaryColor || '#9333EA';
 
+  const envVars = useMemo(() => readSupabaseEnv(), []);
+  const supaClient = useMemo(() => createSupabaseRestClient(envVars.url, envVars.anonKey), [envVars.url, envVars.anonKey]);
+
   const showToast = (message, type = 'success') => {
     setToast({ message, type });
     setTimeout(() => setToast(null), 3200);
   };
+
+  // Busca dados publicados no Supabase para todos os visitantes
+  useEffect(() => {
+    let active = true;
+    if (!supaClient.enabled) return;
+
+    const pullFromSupabase = async () => {
+      const [movRes, sesRes, prodRes, cmbRes, cpnRes, seatRes, setRes] = await Promise.all([
+        supaClient.selectTable('movies'),
+        supaClient.selectTable('sessions'),
+        supaClient.selectTable('products'),
+        supaClient.selectTable('combos'),
+        supaClient.selectTable('coupons'),
+        supaClient.selectTable('seat_states'),
+        supaClient.selectTable('settings'),
+      ]);
+      if (!active) return;
+
+      if (Array.isArray(movRes.data) && movRes.data.length > 0) setMovies(movRes.data);
+      if (Array.isArray(sesRes.data) && sesRes.data.length > 0) {
+        setSessions(
+          sesRes.data.map((s) => ({
+            ...s,
+            movieId: s.movie_id || s.movieId,
+            price: Number(s.price) || 32,
+          }))
+        );
+      }
+      if (Array.isArray(prodRes.data)) setProducts(prodRes.data);
+      if (Array.isArray(cmbRes.data)) setCombos(cmbRes.data);
+      if (Array.isArray(cpnRes.data) && cpnRes.data.length > 0) setCoupons(cpnRes.data);
+      if (Array.isArray(seatRes.data) && seatRes.data.length > 0) {
+        const mapped = {};
+        seatRes.data.forEach((row) => {
+          const sid = row.session_id || row.sessionId;
+          if (sid) {
+            mapped[sid] = {
+              sold: Array.isArray(row.sold) ? row.sold : [],
+              blocked: Array.isArray(row.blocked) ? row.blocked : [],
+              reserved: Array.isArray(row.reserved) ? row.reserved : [],
+            };
+          }
+        });
+        setSeatStates((prev) => ({ ...prev, ...mapped }));
+      }
+      if (Array.isArray(setRes.data) && setRes.data.length > 0) {
+        const rowData = setRes.data[0]?.data;
+        if (rowData && typeof rowData === 'object') {
+          setSettings((prev) => ({ ...prev, ...rowData }));
+          if (rowData.clubPlan && typeof rowData.clubPlan === 'object') {
+            setClubPlan((prev) => ({ ...prev, ...rowData.clubPlan }));
+          }
+          if (rowData.auditoriumConfig && typeof rowData.auditoriumConfig === 'object') {
+            setAuditoriumLayout(
+              createAuditoriumLayout(
+                rowData.auditoriumConfig.rowCount || 16,
+                rowData.auditoriumConfig.defaultSeatsPerRow || 14,
+                rowData.auditoriumConfig.rowSeatCounts || {}
+              )
+            );
+          }
+        }
+      }
+    };
+
+    pullFromSupabase();
+    const poll = setInterval(pullFromSupabase, 15000);
+    return () => {
+      active = false;
+      clearInterval(poll);
+    };
+  }, [supaClient]);
 
   useEffect(() => {
     try {
@@ -425,7 +523,7 @@ export default function App() {
     );
     targets.forEach((el) => observer.observe(el));
     return () => observer.disconnect();
-  }, [bookingStep, navSection, selectedCinemaId, movies.length, combos.length]);
+  }, [bookingStep, navSection, movies.length, combos.length]);
 
   const handleRevealSecretCoupon = () => {
     setSecretCouponRevealed(true);
@@ -471,7 +569,7 @@ export default function App() {
       setIsGoingToPayment(false);
       setBookingStep(4);
       window.scrollTo({ top: 0, behavior: 'smooth' });
-    }, 900);
+    }, 700);
   };
 
   const handleSubscribeClub = (e) => {
@@ -522,7 +620,7 @@ export default function App() {
   };
 
   const startMovieBooking = (movie) => {
-    const mSessions = sessions.filter((s) => s.movieId === movie.id && s.status === 'ativa');
+    const mSessions = sessions.filter((s) => (s.movieId || s.movie_id) === movie.id && s.status === 'ativa');
     const dates = [...new Set(mSessions.map((s) => s.date))].sort();
     setSelectedMovie(movie);
     setSelectedDate(dates[0] || getTodayStr());
@@ -535,33 +633,6 @@ export default function App() {
 
   const handleSelectSession = (session) => {
     setSelectedSession(session);
-    setSelectedSeats([]);
-    setHalfPriceSeats([]);
-    setBookingStep(2);
-    window.scrollTo({ top: 0, behavior: 'smooth' });
-  };
-
-  const handleSelectCinemaShowtime = (cinema, tags, time) => {
-    const is3D = tags.includes('3D');
-    const isVIP = tags.includes('VIP');
-    const audio = tags.includes('LEGENDADO') ? 'Legendado' : 'Dublado';
-    const format = tags.filter((t) => t !== 'DUBLADO' && t !== 'LEGENDADO').join(' • ') || '2D';
-    const basePrice = isVIP ? 58 : is3D ? 42 : 34;
-    const chosenMovie = selectedMovie || movies.find((m) => m.status === 'em_cartaz') || movies[0];
-    setSelectedCinemaId(cinema.id);
-    setSelectedMovie(chosenMovie);
-    setSelectedDate(getTodayStr());
-    setSelectedSession({
-      id: `ses_${cinema.id}_${time.replace(':', '')}`,
-      movieId: chosenMovie.id,
-      date: getTodayStr(),
-      time,
-      room: cinema.name,
-      audio,
-      format,
-      price: basePrice,
-      status: 'ativa',
-    });
     setSelectedSeats([]);
     setHalfPriceSeats([]);
     setBookingStep(2);
@@ -649,7 +720,7 @@ export default function App() {
 
   const grandTotal = Math.max(0, subtotal - discountAmount);
 
-  const handleCheckoutSubmit = (e) => {
+  const handleCheckoutSubmit = async (e) => {
     e.preventDefault();
     const cleanCpf = customer.cpf.replace(/\D/g, '');
     if (!customer.name.trim() || !customer.email.trim() || cleanCpf.length < 11) {
@@ -657,53 +728,97 @@ export default function App() {
       return;
     }
     setIsProcessing(true);
-    setTimeout(() => {
-      const orderId = `PED-${Math.floor(1050 + Math.random() * 8900)}`;
-      const qrCode = generateQRToken();
-      const newOrder = {
-        id: orderId,
-        createdAt: new Date().toISOString(),
-        customerName: customer.name.trim(),
-        customerEmail: customer.email.trim(),
-        customerCpf: customer.cpf.trim(),
-        movieTitle: selectedMovie.title,
-        sessionId: selectedSession.id,
-        sessionLabel: `${formatDateBR(selectedSession.date)} • ${selectedSession.time} • ${selectedSession.room} • ${selectedSession.format} ${selectedSession.audio}`,
-        seats: [...selectedSeats],
-        seatTypes: selectedSeats.map((id) => ({ seatId: id, isHalf: halfPriceSeats.includes(id), price: getSeatPrice(id) })),
-        items: Object.values(cartItems),
-        ticketsTotal,
-        productsTotal,
-        couponCode: appliedCoupon ? appliedCoupon.code : null,
-        discount: discountAmount,
-        total: grandTotal,
-        paymentMethod,
-        paymentStatus: 'Aprovado',
-        qrCode,
-        ticketUsed: false,
-      };
+    const orderId = `PED-${Math.floor(1050 + Math.random() * 8900)}`;
+    const qrCode = generateQRToken();
+    const newOrder = {
+      id: orderId,
+      createdAt: new Date().toISOString(),
+      customerName: customer.name.trim(),
+      customerEmail: customer.email.trim(),
+      customerCpf: customer.cpf.trim(),
+      movieTitle: selectedMovie.title,
+      sessionId: selectedSession.id,
+      sessionLabel: `${formatDateBR(selectedSession.date)} • ${selectedSession.time} • ${selectedSession.room} • ${selectedSession.format} ${selectedSession.audio}`,
+      seats: [...selectedSeats],
+      seatTypes: selectedSeats.map((id) => ({ seatId: id, isHalf: halfPriceSeats.includes(id), price: getSeatPrice(id) })),
+      items: Object.values(cartItems),
+      ticketsTotal,
+      productsTotal,
+      couponCode: appliedCoupon ? appliedCoupon.code : null,
+      discount: discountAmount,
+      total: grandTotal,
+      paymentMethod,
+      paymentStatus: 'Aprovado',
+      qrCode,
+      ticketUsed: false,
+    };
 
-      setOrders((prev) => [newOrder, ...prev]);
-      setSeatStates((prev) => {
-        const current = prev[selectedSession.id] || { sold: [], blocked: [], reserved: [] };
-        return {
-          ...prev,
-          [selectedSession.id]: { ...current, sold: [...new Set([...current.sold, ...selectedSeats])] },
-        };
-      });
-      setActiveLocks((prev) => {
-        const copy = { ...prev };
-        delete copy[selectedSession.id];
-        return copy;
-      });
-      setConfirmedOrder(newOrder);
-      setSelectedSeats([]);
-      setHalfPriceSeats([]);
-      setCartItems({});
-      setIsProcessing(false);
-      setBookingStep(5);
-      showToast(`Pedido ${orderId} confirmado!`);
-    }, 650);
+    const currentSeatState = seatStates[selectedSession.id] || { sold: [], blocked: [], reserved: [] };
+    const nextSold = [...new Set([...currentSeatState.sold, ...selectedSeats])];
+
+    if (supaClient.enabled) {
+      await Promise.all([
+        supaClient.upsertRows(
+          'orders',
+          [
+            {
+              id: newOrder.id,
+              created_at: newOrder.createdAt,
+              customer_name: newOrder.customerName,
+              customer_email: newOrder.customerEmail,
+              customer_cpf: newOrder.customerCpf,
+              movie_title: newOrder.movieTitle,
+              session_id: newOrder.sessionId,
+              session_label: newOrder.sessionLabel,
+              seats: newOrder.seats,
+              seat_types: newOrder.seatTypes,
+              items: newOrder.items,
+              tickets_total: newOrder.ticketsTotal,
+              products_total: newOrder.productsTotal,
+              coupon_code: newOrder.couponCode,
+              discount: newOrder.discount,
+              total: newOrder.total,
+              payment_method: newOrder.paymentMethod,
+              payment_status: newOrder.paymentStatus,
+              qr_code: newOrder.qrCode,
+              ticket_used: false,
+            },
+          ],
+          'id'
+        ),
+        supaClient.upsertRows(
+          'seat_states',
+          [
+            {
+              session_id: selectedSession.id,
+              sold: nextSold,
+              blocked: currentSeatState.blocked || [],
+              reserved: currentSeatState.reserved || [],
+              updated_at: new Date().toISOString(),
+            },
+          ],
+          'session_id'
+        ),
+      ]);
+    }
+
+    setOrders((prev) => [newOrder, ...prev]);
+    setSeatStates((prev) => ({
+      ...prev,
+      [selectedSession.id]: { ...currentSeatState, sold: nextSold },
+    }));
+    setActiveLocks((prev) => {
+      const copy = { ...prev };
+      delete copy[selectedSession.id];
+      return copy;
+    });
+    setConfirmedOrder(newOrder);
+    setSelectedSeats([]);
+    setHalfPriceSeats([]);
+    setCartItems({});
+    setIsProcessing(false);
+    setBookingStep(5);
+    showToast(`Pedido ${orderId} confirmado!`);
   };
 
   const nowShowing = useMemo(() => {
@@ -716,7 +831,9 @@ export default function App() {
     return [featuredItem, ...copy];
   }, [movies, settings.featuredMovieId]);
 
-  const movieSessions = selectedMovie ? sessions.filter((s) => s.movieId === selectedMovie.id && s.status === 'ativa') : [];
+  const movieSessions = selectedMovie
+    ? sessions.filter((s) => (s.movieId || s.movie_id) === selectedMovie.id && s.status === 'ativa')
+    : [];
   const availableDates = [...new Set(movieSessions.map((s) => s.date))].sort();
   const filteredSessions = movieSessions.filter((s) => s.date === selectedDate);
 
@@ -756,7 +873,7 @@ export default function App() {
         <div className="animate-float-glow absolute top-1/3 -right-24 w-80 h-80 rounded-full bg-fuchsia-600/20 blur-3xl" style={{ animationDelay: '2s' }} />
       </div>
 
-      {/* CABEÇALHO PÚBLICO (SEM QUALQUER GATILHO ADMIN) */}
+      {/* CABEÇALHO PÚBLICO */}
       <header className="sticky top-0 z-40 bg-[#0B0516]/90 backdrop-blur-xl border-b border-purple-500/20 shadow-lg shadow-purple-950/30">
         <div className="max-w-md md:max-w-7xl mx-auto px-4 sm:px-6 h-20 flex items-center justify-between gap-4">
           <button
@@ -805,13 +922,13 @@ export default function App() {
                   <div className="flex flex-col gap-5 relative max-w-2xl">
                     <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full text-xs font-extrabold bg-purple-500/20 text-purple-200 border border-purple-400/30 w-fit">
                       <Sparkles className="w-3.5 h-3.5 text-purple-300" />
-                      Bem-vindo ao {settings.cinemaName} • Curitiba
+                      Bem-vindo ao {settings.cinemaName} • {settings.address}
                     </div>
                     <h1 className="text-3xl sm:text-5xl font-black text-white tracking-tight leading-tight">
                       Sua sessão <span className="bg-gradient-to-r from-purple-400 via-fuchsia-400 to-purple-300 bg-clip-text text-transparent">começa aqui</span>
                     </h1>
                     <p className="text-sm sm:text-base text-purple-100/75">
-                      Escolha seu cinema favorito em Curitiba, selecione o horário, reserve seus assentos no mapa interativo e receba seu ingresso com QR Code na hora.
+                      Escolha seu filme favorito, selecione o horário, reserve seus assentos no mapa interativo e receba seu ingresso com QR Code na hora.
                     </p>
                     <div className="flex flex-col sm:flex-row gap-3">
                       <button onClick={() => setNavSection('cartaz')} className="btn-glow px-6 py-3.5 rounded-xl text-sm font-extrabold text-white flex items-center justify-center gap-2" style={{ backgroundColor: primary }}>
@@ -841,11 +958,11 @@ export default function App() {
             })()}
 
             {navSection === 'cartaz' && (
-              <section ref={catalogSectionRef} className="scroll-reveal space-y-5 scroll-mt-24">
+              <section ref={catalogSectionRef} className="scroll-reveal is-visible space-y-5 scroll-mt-24">
                 <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
                   <div>
                     <h2 className="text-xl sm:text-2xl font-extrabold text-white">Programação • Em Cartaz</h2>
-                    <p className="text-xs sm:text-sm text-zinc-400 mt-0.5">Toque para escolher data, cinema e horário</p>
+                    <p className="text-xs sm:text-sm text-zinc-400 mt-0.5">Toque para escolher data e horário</p>
                   </div>
                   <div className="flex items-center gap-2">
                     <button type="button" onClick={() => scrollCarousel(-1)} className="p-2 rounded-xl border border-purple-500/30 bg-zinc-950 text-zinc-200"><ChevronLeft className="w-4 h-4" /></button>
@@ -854,7 +971,7 @@ export default function App() {
                 </div>
                 <div ref={carouselRef} className="flex gap-5 overflow-x-auto snap-x snap-mandatory scroll-smooth pb-3">
                   {nowShowing.map((movie) => {
-                    const mSessions = sessions.filter((s) => s.movieId === movie.id && s.status === 'ativa');
+                    const mSessions = sessions.filter((s) => (s.movieId || s.movie_id) === movie.id && s.status === 'ativa');
                     const minPrice = mSessions.length > 0 ? Math.min(...mSessions.map((s) => Number(s.price))) : 0;
                     const isHighlighted = highlightedMovieId === movie.id;
                     return (
@@ -878,7 +995,7 @@ export default function App() {
                               <span className="text-[11px] text-zinc-500 block">A partir de</span>
                               <span className="text-sm font-bold text-white">{minPrice > 0 ? formatBRL(minPrice) : 'Sem sessões'}</span>
                             </div>
-                            <button onClick={() => startMovieBooking(movie)} disabled={mSessions.length === 0} className="px-4 py-2.5 rounded-xl text-sm font-bold text-white flex items-center gap-1.5" style={{ backgroundColor: primary }}>
+                            <button onClick={() => startMovieBooking(movie)} disabled={mSessions.length === 0} className="px-4 py-2.5 rounded-xl text-sm font-bold text-white flex items-center gap-1.5 disabled:opacity-40" style={{ backgroundColor: primary }}>
                               <Ticket className="w-4 h-4" /> Comprar
                             </button>
                           </div>
@@ -891,7 +1008,7 @@ export default function App() {
             )}
 
             {navSection === 'promocoes' && (
-              <section className="scroll-reveal space-y-6">
+              <section className="scroll-reveal is-visible space-y-6">
                 <div className="bg-gradient-to-br from-purple-950/70 via-zinc-950 to-zinc-950 border border-purple-500/35 rounded-3xl p-6 space-y-5">
                   <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-purple-500/20 pb-4">
                     <div>
@@ -920,7 +1037,7 @@ export default function App() {
             )}
 
             {navSection === 'bomboniere' && (
-              <section className="scroll-reveal space-y-5">
+              <section className="scroll-reveal is-visible space-y-5">
                 <h2 className="text-xl sm:text-2xl font-extrabold text-white">Bomboniére & Combos</h2>
                 {combos.length === 0 && products.length === 0 ? (
                   <div className="bg-zinc-950 border border-zinc-800 rounded-2xl p-8 text-center text-sm text-zinc-400">
@@ -1074,7 +1191,7 @@ export default function App() {
           </div>
         )}
 
-        {/* ETAPA 4: CHECKOUT (CPF OBRIGATÓRIO) */}
+        {/* ETAPA 4: CHECKOUT */}
         {bookingStep === 4 && (
           <form onSubmit={handleCheckoutSubmit} className="max-w-2xl mx-auto bg-zinc-950 border border-zinc-800 rounded-2xl p-6 space-y-4">
             <button type="button" onClick={() => setBookingStep(3)} className="text-xs font-bold text-zinc-400">← Voltar</button>
@@ -1107,7 +1224,7 @@ export default function App() {
         )}
       </main>
 
-      {/* RODAPÉ PÚBLICO (SEM BOTÃO ADMIN) */}
+      {/* RODAPÉ PÚBLICO */}
       <footer className="bg-zinc-950 border-t border-zinc-800 py-8 mt-12">
         <div className="max-w-md md:max-w-7xl mx-auto px-4 sm:px-6 flex flex-wrap items-center justify-between gap-4 text-xs text-zinc-500">
           <p>© {new Date().getFullYear()} {settings.cinemaName} • {settings.address}</p>
